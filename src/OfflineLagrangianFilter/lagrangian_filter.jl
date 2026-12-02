@@ -6,7 +6,7 @@ using Oceananigans.BoundaryConditions: regularize_field_boundary_conditions
 using Oceananigans.DistributedComputations: Distributed
 using Oceananigans.Fields: Field, tracernames, VelocityFields, TracerFields, CenterField, location
 using Oceananigans.Forcings: model_forcing
-using Oceananigans.Grids: topology, inflate_halo_size, with_halo, architecture
+using Oceananigans.Grids: topology, inflate_halo_size, with_halo, architecture, TwoSided, Open
 using Oceananigans.ImmersedBoundaries: ImmersedBoundaryGrid
 using Oceananigans.Models: AbstractModel, extract_boundary_conditions
 using Oceananigans.TimeSteppers: Clock, TimeStepper, update_state!, materialize_clock!, AbstractLagrangianParticles, time_discretization
@@ -128,6 +128,12 @@ function LagrangianFilter(grid;
     default_boundary_conditions = NamedTuple{field_names}(FieldBoundaryConditions()
                                                                      for name in field_names)
 
+    # Velocities are read from data, so the normal velocity on an `Open` side gets no boundary condition
+    TX, TY, _ = topology(grid)
+    default_boundary_conditions = merge(default_boundary_conditions,
+                                        (u = FieldBoundaryConditions(; data_velocity_bcs(TX, :west, :east)...),
+                                         v = FieldBoundaryConditions(; data_velocity_bcs(TY, :south, :north)...)))
+
     # Finally, we merge specified, embedded, and default boundary conditions. Specified boundary conditions
     # have precedence, followed by embedded, followed by default.
     boundary_conditions = merge(default_boundary_conditions, embedded_boundary_conditions, boundary_conditions)
@@ -178,6 +184,9 @@ function LagrangianFilter(grid;
     
     return model
 end
+
+data_velocity_bcs(T, left, right) = (; (T <: TwoSided{Open} ? (left => nothing,) : ())...,
+                                       (T <: TwoSided{<:Any, Open} ? (right => nothing,) : ())...)
 
 architecture(model::LagrangianFilter) = model.architecture
 timestepper(model::LagrangianFilter) = model.timestepper
