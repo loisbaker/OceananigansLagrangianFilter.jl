@@ -10,7 +10,7 @@ using Oceananigans.OutputReaders: InMemory, load_serialized_grid
 using Oceananigans.OutputWriters: serializeproperty!
 using Oceananigans: AbstractModel, boundary_conditions
 using Oceananigans.BoundaryConditions: PeriodicBoundaryCondition, FieldBoundaryConditions, fill_halo_regions!
-using Oceananigans.Grids: AbstractGrid, topology, Flat, on_architecture, λnodes, φnodes, xspacings, yspacings, zspacings
+using Oceananigans.Grids: AbstractGrid, topology, Flat, TwoSided, Closed, Open, on_architecture, λnodes, φnodes, xspacings, yspacings, zspacings
 using Oceananigans.ImmersedBoundaries: immersed_cell
 using KernelAbstractions: @kernel, @index
 using DataStructures: OrderedDict
