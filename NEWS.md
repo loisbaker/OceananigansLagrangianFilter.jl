@@ -2,9 +2,22 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- A single exponential is now one term with `b1 = d1 = 0` and `N_coeffs = 1`. `N_coeffs = 0.5`, and `filter_params` with only `a1` and `c1`, are no longer supported: write `(a1 = ..., b1 = 0, c1 = ..., d1 = 0)` instead.
+- The filter helpers mark their filters with `form = :online` or `form = :offline`, and passing an online filter to `OfflineFilterConfig` (or an offline filter to `OnlineFilterConfig`) is an error. Filters given without `form` can be used for either.
+
+### New features
+
+- Filters can be any sum of real exponentials (terms with `b = d = 0`, which only need one filtered tracer) and damped cosine and sine terms, so Butterworth filters can have any order `N`, odd or even.
+- A feedthrough term `D δ(t)` (`feedthrough = D` in `filter_params`) adds `D` times the original field, for filters whose response doesn't go to zero at high frequency. A filter can be only a feedthrough (`N_coeffs = 0`).
+- `offline_from_online` gives the offline filter whose response is the squared magnitude of an online filter's.
+- With DSP.jl loaded (a package extension), `filter_params_from_zpk` gives a filter from any of DSP's analog filters: Butterworth, Chebyshev type I and II and elliptic, as lowpass, highpass, bandpass or bandstop filters. `filter_params_from_zpk(zeros, poles, gain)` works without DSP.jl.
+
 ### Changes and fixes
 
 - Grids with `Open` sides can be filtered offline. The velocities on an `Open` side are taken from the data, filtered variables should be relaxed in a band along `Open` sides (see Boundary relaxation), and regridding treats `Open` sides as walls.
+- The first output of the backward pass of the offline filter now has the negated velocities, as the later outputs do.
 
 ## v0.3.0
 
