@@ -223,7 +223,7 @@ end
 
 dimension_kind(::Type{Flat}) = FLAT_DIMENSION
 dimension_kind(::Type{Periodic}) = PERIODIC_DIMENSION
-dimension_kind(::Type{Bounded}) = BOUNDED_DIMENSION
+dimension_kind(::Type{<:TwoSided{<:Union{Closed, Open}, <:Union{Closed, Open}}}) = BOUNDED_DIMENSION # Open sides as walls: no preimage outside the domain
 
 # The coordinates along dimension d at location loc: longitude and latitude in degrees on a LatitudeLongitudeGrid
 # (whose xnodes and ynodes are distances in metres)

@@ -72,6 +72,11 @@ config = OfflineFilterConfig(...,
                              relaxation_params = (; width = 1kilometers, L = 10kilometers, timescale = 1hour))
 ```
 
+The grid can have `Open` sides, for example for a subdomain of a larger simulation. The velocities there are taken
+from the data, and the filtered variables leave and enter with the value in the edge cell, so fluid entering the domain
+has no filtered history. Use a relaxation mask that is 1 in a band along each `Open` side (a warning is given if there
+is none). When regridding to the mean position, `Open` sides are treated as walls.
+
 ## Frequency scale
 
 The cutoff frequency can vary in space, and in time, through a frequency scale ``M`` that multiplies the filter's

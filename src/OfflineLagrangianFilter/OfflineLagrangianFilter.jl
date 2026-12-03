@@ -12,7 +12,7 @@ using NCDatasets
 
 using Oceananigans.DistributedComputations
 using Oceananigans.DistributedComputations: reconstruct_global_grid, Distributed
-using Oceananigans.Grids: XYZRegularRG, topology, Flat
+using Oceananigans.Grids: XYZRegularRG, topology, Flat, TwoSided, Open
 using Oceananigans.ImmersedBoundaries: ImmersedBoundaryGrid
 using Oceananigans.Utils: sum_of_velocities
 using Oceananigans.OutputReaders: InMemory
@@ -493,6 +493,13 @@ any other velocity components will be zero by default."
 
     # Check relaxation fields are appropriate
     check_relaxation_options(relaxation_mask_func, relaxation_params, grid)
+
+    # Filtered variables entering through an Open side need relaxing towards their local equilibrium
+    if lagrangian && isnothing(relaxation_mask_func) && any(T -> T <: TwoSided{Open} || T <: TwoSided{<:Any, Open}, topology(grid))
+        @warn "The grid has an Open side but no relaxation_mask_func is given. Fluid entering through an Open side carries " *
+              "a filtered value copied from the edge cell, so the filtered fields are wrong near inflow. Give a " *
+              "relaxation_mask_func that is 1 in a band along each Open side (see Boundary relaxation)."
+    end
 
     # Check the frequency scale options
     check_frequency_scale_options(frequency_scale_func, frequency_scale_params, frequency_scale_dependencies, grid)

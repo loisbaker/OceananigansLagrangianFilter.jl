@@ -1,5 +1,11 @@
 # OceananigansLagrangianFilter.jl release notes
 
+## Unreleased
+
+### Changes and fixes
+
+- Grids with `Open` sides can be filtered offline. The velocities on an `Open` side are taken from the data, filtered variables should be relaxed in a band along `Open` sides (see Boundary relaxation), and regridding treats `Open` sides as walls.
+
 ## v0.3.0
 
 ### Breaking changes
