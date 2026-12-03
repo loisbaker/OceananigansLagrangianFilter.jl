@@ -145,3 +145,19 @@ end
         rm(filename_stem * ".nc", force = true)
     end
 end
+
+@testset "Online run test: Butterworth filter with N=8 runs on the GPU" begin
+    # The combined outputs of a high-order filter sum many terms, which must still compile on the GPU
+    if CUDA.functional()
+        filename_stem = "data/test_online_output_N8"
+        try
+            run_online_filter_test(filename_stem; N = 8, freq_c = 1e-4 / 4, arch = GPU())
+            w_filtered = FieldTimeSeries(filename_stem * ".jld2", "w_Lagrangian_filtered")
+            @test all(isfinite, w_filtered.data)
+            @test any(!=(0), w_filtered.data)
+        finally
+            rm(filename_stem * ".jld2", force = true)
+            rm(filename_stem * ".nc", force = true)
+        end
+    end
+end
