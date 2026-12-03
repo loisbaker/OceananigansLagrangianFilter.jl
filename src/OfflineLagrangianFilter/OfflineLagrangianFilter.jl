@@ -410,7 +410,8 @@ any other velocity components will be zero by default."
             error("A filter with N_coeffs = 0 has no terms, so it must have a non-zero feedthrough")
         elseif get(filter_params, :form, :offline) === :online
             error("filter_params is an online filter (form = :online). For the offline filter with the squared magnitude of its " *
-                  "response, use offline_from_online(filter_params).")
+                  "response, use offline_from_online(filter_params). To run its forward pass offline on purpose, remove the " *
+                  "form field: Base.structdiff(filter_params, (; form = nothing)).")
         end
     end
 

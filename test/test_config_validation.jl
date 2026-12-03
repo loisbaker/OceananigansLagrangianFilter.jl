@@ -439,6 +439,7 @@ end
     grid = RectilinearGrid(CPU(), size = (4, 4), x = (-1, 1), z = (-1, 0), topology = (Periodic, Flat, Bounded))
     online = filter_params_from_zpk(analogfilter(Lowpass(ωc), Butterworth(3)))
     @test_throws r"offline_from_online" OfflineFilterConfig(; base..., filter_params = online)
+    @test_logs (:warn, r"not normalised") match_mode=:any OfflineFilterConfig(; base..., filter_params = Base.structdiff(online, (; form = nothing)))
     @test_throws r"offline filter" OnlineFilterConfig(; grid, var_names_to_filter = ("b",), velocity_names = ("u", "w"),
                                                        filter_params = set_offline_BW2_filter_params(N = 3, freq_c = ωc))
     @test_throws r"already an offline" offline_from_online(offline_from_online(online))
