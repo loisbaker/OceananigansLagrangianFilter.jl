@@ -92,6 +92,30 @@ end
         @test errors[2] < errors[1] / 3
     end
 
+    # A uniform shift of a third of the domain, as for the lag of an online filter, with vertical maps of about ten
+    # cells that vary along the shift. Newton's method started at the grid point stalls for some points, which then
+    # have no mean position; every point should be found.
+    @testset "large shift with varying vertical maps" begin
+        S, B = -1/3, 0.15
+        xi(x, z) = (S, B * cos(6pi * x) * sin(pi * z))
+        fstar(x, z) = cos(2pi * x) * (1 + z^2) + sin(pi * z)
+        function label(y1, y2)
+            x, z = y1 - S, y2
+            for _ in 1:100
+                z -= (z + xi(x, z)[2] - y2) / (1 + B * pi * cos(6pi * x) * cos(pi * z))
+            end
+            return x, z
+        end
+        N = 64
+        grid = RectilinearGrid(CPU(), size = (N, N), x = (0, 1), z = (0, 1), topology = (Periodic, Flat, Bounded))
+        maps = (centre_data(grid, (x, z) -> xi(x, z)[1]), nothing, centre_data(grid, (x, z) -> xi(x, z)[2]))
+        regridded, status, folded = regrid_fields(grid, maps, (centre_data(grid, fstar),))
+        @test all(status .== REGRID_OK)
+        @test folded == 0
+        exact = [fstar(label(x, z)...) for x in xnodes(grid, Center()), z in znodes(grid, Center())]
+        @test maximum(abs, regridded[:, 1, :, 1] .- exact) < 1e-2
+    end
+
     # Compression strong enough that the mean position decreases along x somewhere (1 + a cos(2 pi x) < 0)
     @testset "folding is detected" begin
         a = 1.6
