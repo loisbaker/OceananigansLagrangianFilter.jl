@@ -36,7 +36,9 @@ fields. This function performs the following steps:
 By default (`outputs = :combined` in `filter_params`), each filtered quantity is output as a
 single field. With `outputs = :separate`, each (cosine or sine) term of the filter is output
 separately, named after its tracer with a `_scaled` suffix, e.g. `b_C1_scaled`, `xi_u_C1_scaled`,
-and `u_C1_scaled` for the mean velocities. With `sine_parity = :odd`, the sine terms are odd in
+and `u_C1_scaled` for the mean velocities. A feedthrough term `D` (`feedthrough` in `filter_params`) adds `D`
+times the original field (or velocity, for the mean velocities, but not the maps), output separately as e.g. `b_D_scaled`.
+Offline, each pass adds half of it. With `sine_parity = :odd`, the sine terms are odd in
 time, so their backward-pass contributions are negated. See `filter_output_options`.
 
 For the offline filter, the outputs of each pass are defined as that pass's contribution
@@ -76,9 +78,14 @@ function create_output_fields(model::AbstractModel, config::AbstractConfig; dire
     # The frequency scale, or `nothing` for a uniform filter
     M = frequency_scale_operation(model, config)
 
+    # The feedthrough term D δ(t) adds D times the original field. Offline, each pass adds half of it, so that the
+    # forward and backward passes add D once
+    D = (config isa AbstractOfflineConfig ? 1/2 : 1) * feedthrough(filter_params)
+    fields = merge(model.velocities, model.tracers, model.auxiliary_fields)
+
     outputs_dict = Dict()
     for q in filtered_output_quantities(config)
-        add_filtered_outputs!(outputs_dict, model.tracers, filter_params, q, s, outputs, direction, M)
+        add_filtered_outputs!(outputs_dict, model.tracers, filter_params, q, s, outputs, direction, M, fields, D)
     end
 
     # We can also add the saved vars for comparison if this is an offline filter, otherwise do this manually 
@@ -110,22 +117,24 @@ velocity_of_mean_position(output, M) = M * output
 #   combined_name: the name of the combined output
 #   separate_stem: the start of the names of the separate outputs (<separate_stem>_C1_scaled, ...)
 #   tracer_stem:   the start of the names of the tracers it is computed from (<tracer_stem>_C1, ...)
+#   source:        the original field that the feedthrough term multiplies, or nothing for the maps (whose feedthrough
+#                  is the displacement of a particle from its current position, zero)
 function filtered_output_quantities(config::AbstractConfig)
     label = config.label
 
     # Without advection (lagrangian = false), the filter is the Eulerian filter
     filter_identifier = config.lagrangian ? "_Lagrangian_filtered" : "_Eulerian_filtered"
 
-    row(quantity, combined_name, separate_stem, tracer_stem) = (; quantity, combined_name, separate_stem, tracer_stem)
+    row(quantity, combined_name, separate_stem, tracer_stem, source) = (; quantity, combined_name, separate_stem, tracer_stem, source)
 
     # The element type is given so that the vector can be appended to when there are no variables to filter
-    Row = typeof(row(:tracer, "", "", ""))
-    quantities = Row[row(:tracer, var * label * filter_identifier, var * label, var * label) for var in config.var_names_to_filter]
+    Row = NamedTuple{(:quantity, :combined_name, :separate_stem, :tracer_stem, :source), Tuple{Symbol, String, String, String, Union{Symbol, Nothing}}}
+    quantities = Row[row(:tracer, var * label * filter_identifier, var * label, var * label, Symbol(var)) for var in config.var_names_to_filter]
     if config.compute_maps
-        append!(quantities, [row(:tracer, "xi_" * vel * label, "xi_" * vel * label, "xi_" * vel * label) for vel in config.velocity_names])
+        append!(quantities, [row(:tracer, "xi_" * vel * label, "xi_" * vel * label, "xi_" * vel * label, nothing) for vel in config.velocity_names])
     end
     if config.compute_mean_velocities
-        append!(quantities, [row(:velocity, vel * label * filter_identifier, vel * label, "xi_" * vel * label) for vel in config.velocity_names])
+        append!(quantities, [row(:velocity, vel * label * filter_identifier, vel * label, "xi_" * vel * label, Symbol(vel)) for vel in config.velocity_names])
     end
     return quantities
 end
@@ -147,6 +156,7 @@ function filtered_output_names(config::AbstractConfig)
                 has_cosine && push!(names, q.separate_stem * "_C$(i)_scaled")
                 has_sine   && push!(names, q.separate_stem * "_S$(i)_scaled")
             end
+            has_feedthrough(config.filter_params, q) && push!(names, q.separate_stem * "_D_scaled")
         end
     end
     return Tuple(names)
@@ -159,7 +169,7 @@ end
 function term_coefficients(filter_params, i, quantity, s)
     a = getproperty(filter_params, Symbol("a$i"))
     c = getproperty(filter_params, Symbol("c$i"))
-    if filter_params.N_coeffs == 0.5 # Single exponential: only a cosine term
+    if real_term(filter_params, i) # Real exponential: only a cosine term
         return quantity === :tracer ? ((a, 0), nothing) : ((-a * c, 0), nothing)
     end
     b = getproperty(filter_params, Symbol("b$i"))
@@ -174,30 +184,41 @@ end
 # The linear combination of the C and S tracers with the given coefficients, leaving out zero coefficients
 scaled_tracers((cC, cS), gC, gS) = cS == 0 ? cC * gC : cC == 0 ? cS * gS : cC * gC + cS * gS
 
+# Whether the output of quantity `q` has a feedthrough term (the maps don't, see filtered_output_quantities)
+has_feedthrough(filter_params, q) = feedthrough(filter_params) != 0 && !isnothing(q.source)
+
 # Add the outputs for one filtered quantity `q` (see filtered_output_quantities) to `outputs_dict`, either combined
-# or separately for each term
-function add_filtered_outputs!(outputs_dict, tracers, filter_params, q, s, outputs, direction, M)
+# or separately for each term. D is the coefficient of its feedthrough term, D times the original field
+function add_filtered_outputs!(outputs_dict, tracers, filter_params, q, s, outputs, direction, M, fields, D)
     N_coeffs = filter_params.N_coeffs
     gC(i) = getproperty(tracers, Symbol(q.tracer_stem, "_C", i))
     gS(i) = getproperty(tracers, Symbol(q.tracer_stem, "_S", i))
-    velocity_output(output) = q.quantity === :velocity ? time_reversed(velocity_of_mean_position(output, M), direction) : output
+
+    # The mean velocity from the maps is multiplied by M (the velocity of the mean position), but its feedthrough
+    # (D times the velocity, at cell centres) isn't, as δ(t) doesn't change with the frequency scale
+    plus(x, y) = isnothing(x) ? y : isnothing(y) ? x : x + y
+    original() = q.quantity === :velocity ? (@at (Center, Center, Center) getproperty(fields, q.source)) : getproperty(fields, q.source)
+    feedthrough_term = has_feedthrough(filter_params, q) ? D * original() : nothing
+    output(terms, ft) = q.quantity === :velocity ? time_reversed(plus(isnothing(terms) ? nothing : velocity_of_mean_position(terms, M), ft), direction) :
+                                                  plus(terms, ft)
 
     if outputs === :combined
         total = nothing
-        for i in 1:ceil(Int, N_coeffs)
+        for i in 1:N_coeffs
             cosine, sine = term_coefficients(filter_params, i, q.quantity, s)
             term = isnothing(sine) ? cosine[1] * gC(i) :
                                      (cosine[1] + sine[1]) * gC(i) + (cosine[2] + sine[2]) * gS(i)
-            total = isnothing(total) ? term : total + term
+            total = plus(total, term)
         end
-        outputs_dict[q.combined_name] = velocity_output(total)
+        outputs_dict[q.combined_name] = output(total, feedthrough_term)
     else
         for (i, has_cosine, has_sine) in filter_terms(filter_params)
             cosine, sine = term_coefficients(filter_params, i, q.quantity, s)
-            gSi = N_coeffs == 0.5 ? nothing : gS(i)
-            has_cosine && (outputs_dict[q.separate_stem * "_C$(i)_scaled"] = velocity_output(scaled_tracers(cosine, gC(i), gSi)))
-            has_sine   && (outputs_dict[q.separate_stem * "_S$(i)_scaled"] = velocity_output(scaled_tracers(sine, gC(i), gSi)))
+            gSi = real_term(filter_params, i) ? nothing : gS(i)
+            has_cosine && (outputs_dict[q.separate_stem * "_C$(i)_scaled"] = output(scaled_tracers(cosine, gC(i), gSi), nothing))
+            has_sine   && (outputs_dict[q.separate_stem * "_S$(i)_scaled"] = output(scaled_tracers(sine, gC(i), gSi), nothing))
         end
+        isnothing(feedthrough_term) || (outputs_dict[q.separate_stem * "_D_scaled"] = output(nothing, feedthrough_term))
     end
     return outputs_dict
 end

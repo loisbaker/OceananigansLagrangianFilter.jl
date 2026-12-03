@@ -150,10 +150,6 @@ end
 # output time, a term is Re[past * exp(-lambda * tau)], and at a time a lag tau after it, Re[future * exp(-lambda * tau)],
 # with lambda = c - i d. The sine terms change sign after the output time if they're odd.
 function exponential_terms(filter_params)
-    if filter_params.N_coeffs == 0.5
-        a, c = complex(filter_params.a1), complex(filter_params.c1)
-        return [(; past = a, future = a, lambda = c)]
-    end
     _, sine_parity = filter_output_options(filter_params)
     sign_after = sine_parity === :odd ? -1 : 1
     return map(1:filter_params.N_coeffs) do i
@@ -225,7 +221,7 @@ step_running_sum!(running_sum, lambda, f_near, f_far, dt) =
 # the forward pass. The running sums are kept on `arch`, and the values passed to output on the CPU. Offline, the values
 # are kept in `store` (anything indexed by a String, e.g. a JLD2 file) until the outputs are written, in order.
 function Eulerian_running_sums(read, output, times, terms_list, direction, store;
-                               is_output = trues(length(times)), arch = CPU())
+                               is_output = trues(length(times)), arch = CPU(), feedthroughs = zeros(length(terms_list)))
     n = length(times)
 
     # Terms with the same decay rate share a running sum (e.g. the cosine and sine terms at each frequency of a
@@ -240,8 +236,15 @@ function Eulerian_running_sums(read, output, times, terms_list, direction, store
 
     # The value of each weight function: the sum over its terms of Re[amplitude * running sum], where amplitude is the
     # past or future amplitude of the term
-    values(running_sums, amplitude) =
-        [Array(sum(real.(a .* running_sums[j]) for (a, j) in zip(as, js))) for (as, js) in zip(amplitudes[amplitude], indices)]
+    # plus the feedthrough D times the field f. Offline, the past and future sweeps each add half of it
+    share = direction === :forward ? 1 : 1/2
+    function value(as, js, running_sums, f, D)
+        terms = isempty(as) ? nothing : sum(real.(a .* running_sums[j]) for (a, j) in zip(as, js))
+        D == 0 && return terms
+        return isnothing(terms) ? share * D .* real.(f) : terms .+ share * D .* real.(f)
+    end
+    values(running_sums, amplitude, f) =
+        [Array(value(as, js, running_sums, f, D)) for (as, js, D) in zip(amplitudes[amplitude], indices, feedthroughs)]
 
     # Sweep through the saved times in `order` from the running sums `start` (the steady values if `nothing`), calling
     # emit(i, values) at each; returns the running sums at the last time of the sweep
@@ -255,7 +258,7 @@ function Eulerian_running_sums(read, output, times, terms_list, direction, store
             elseif previous_i != 0
                 step_running_sums!(running_sums, lambdas, f, f_previous, abs(times[i] - times[previous_i]))
             end
-            is_output[i] && emit(i, values(running_sums, amplitude))
+            is_output[i] && emit(i, values(running_sums, amplitude, f))
             f_previous, previous_i = f, i
         end
         return running_sums
@@ -449,6 +452,7 @@ function compute_Eulerian_filter!(config::AbstractConfig)
             # The terms of each weight function, scaled by the frequency scale where there is one
             M = saved_frequency_scale(config, field, saved_size)
             terms_list = [scale_terms(exponential_terms(p), M) for (_, p) in weights]
+            feedthroughs = [feedthrough(p) for (_, p) in weights]
             function write_outputs(i, values)
                 for (g_EF, value) in zip(groups, values)
                     g_EF["$(iterations[output_index[i]])"] = value
@@ -463,13 +467,13 @@ function compute_Eulerian_filter!(config::AbstractConfig)
                 try
                     jldopen(sums_filename, "w") do store
                         Eulerian_running_sums(read_field, write_outputs, times, terms_list, direction, store;
-                                              is_output = output_index .> 0, arch)
+                                              is_output = output_index .> 0, arch, feedthroughs)
                     end
                 finally
                     rm(sums_filename, force = true)
                 end
             else
-                Eulerian_running_sums(read_field, write_outputs, times, terms_list, direction, nothing; arch)
+                Eulerian_running_sums(read_field, write_outputs, times, terms_list, direction, nothing; arch, feedthroughs)
             end
         end
     end
@@ -508,16 +512,12 @@ function compute_time_shift!(config::AbstractConfig)
     end
     N_coeffs = filter_params.N_coeffs
     time_shift = 0.0
-    if N_coeffs == 0.5 # exponential special case
-        time_shift = 1/filter_params.c1
-    else
-        for i in 1:N_coeffs
-            a = getproperty(filter_params, Symbol("a$i"))
-            b = getproperty(filter_params, Symbol("b$i"))
-            c = getproperty(filter_params, Symbol("c$i"))
-            d = getproperty(filter_params, Symbol("d$i"))
-            time_shift += (a*c^2 + 2*b*c*d - a*d^2)/(c^2 + d^2)^2
-        end
+    for i in 1:N_coeffs
+        a = getproperty(filter_params, Symbol("a$i"))
+        b = getproperty(filter_params, Symbol("b$i"))
+        c = getproperty(filter_params, Symbol("c$i"))
+        d = getproperty(filter_params, Symbol("d$i"))
+        time_shift += (a*c^2 + 2*b*c*d - a*d^2)/(c^2 + d^2)^2
     end
     jldopen(output_filename,"r+") do file
         iterations = parse.(Int, keys(file["timeseries/t"]))

@@ -34,7 +34,7 @@ using JLD2
 end
 
 @testset "Offline run test: single-exponential filter (N=1) runs without error" begin
-    # The N_coeffs == 0.5 special case is exercised analytically in
+    # The single exponential (a real exponential term) is exercised analytically in
     # test_initialisation.jl; here we just check that the full offline pipeline
     # (run_offline_Lagrangian_filter end-to-end) also completes for it without error.
     # There's no saved reference output for this N, so we only check the run completes
@@ -59,6 +59,36 @@ end
         u_filtered = FieldTimeSeries(test_filename_stem * ".jld2", "u_Lagrangian_filtered")
         @test all(isfinite, u_filtered.data)
         @test any(!=(0), u_filtered.data)
+    finally
+        rm(test_filename_stem * ".jld2", force = true)
+    end
+end
+
+@testset "Offline run test: feedthrough" begin
+    # A filter that is only a feedthrough, D δ(t), gives D times the original fields: the forward and backward passes
+    # each add half of it, and the Eulerian filter in post-processing the same
+    D = 0.7
+    test_filename_stem = "data/test_offline_output_feedthrough"
+    try
+        filter_config = OfflineFilterConfig(original_data_filename = "data/reference_sim.jld2",
+                                            output_filename = test_filename_stem * ".jld2",
+                                            var_names_to_filter = ("b",), velocity_names = ("u", "w"),
+                                            architecture = CPU(), Δt = 20minutes, T = 3hours, T_out = 1hour,
+                                            filter_params = (N_coeffs = 0, feedthrough = D),
+                                            compute_mean_velocities = true, compute_Eulerian_filter = true,
+                                            delete_intermediate_files = true)
+        @test !filter_config.compute_maps && !filter_config.regrid_to_mean
+        run_offline_Lagrangian_filter(filter_config)
+
+        file = test_filename_stem * ".jld2"
+        b = FieldTimeSeries(file, "b")
+        @test interior(FieldTimeSeries(file, "b_Lagrangian_filtered")) ≈ D .* interior(b) rtol = 1e-6 # saved as Float32
+        @test interior(FieldTimeSeries(file, "b_Eulerian_filtered")) ≈ D .* interior(b) rtol = 1e-6
+        # The mean velocity is D times the velocity at cell centres
+        u = FieldTimeSeries(file, "u")
+        u_centred = (interior(u)[1:end-1, :, :, :] .+ interior(u)[2:end, :, :, :]) ./ 2 # x is bounded or periodic, compare the interior
+        u_mean = interior(FieldTimeSeries(file, "u_Lagrangian_filtered"))
+        @test u_mean[1:size(u_centred, 1), :, :, :] ≈ D .* u_centred rtol = 1e-6
     finally
         rm(test_filename_stem * ".jld2", force = true)
     end
@@ -144,12 +174,16 @@ end
     # - a Butterworth filter (N = 4, two terms) with combined outputs, maps and mean velocities, run in batches of 1,
     #   whose outputs are summed, so agree to the Float32 precision they are saved with. The regridding to the mean
     #   position and the Eulerian filter are then computed from the merged output
+    # - an odd Butterworth filter (N = 3: a complex pair and a real exponential) plus a feedthrough, the same, in batches of 1
     spectrum = set_offline_spectrum_filter_params(alpha = 1e-4, freqs = [0, 1e-4, 1.5e-4, 2e-4, 3e-4])
     butterworth = set_offline_BW2_filter_params(N = 4, freq_c = 1e-4)
+    odd = set_offline_BW2_filter_params(N = 3, freq_c = 1e-4) # scaled by 0.8, with a feedthrough of 0.2 to stay normalised
+    odd_butterworth = merge(odd, NamedTuple(k => 0.8 * odd[k] for k in (:a1, :b1, :a2, :b2)), (feedthrough = 0.2,))
     cases = [(spectrum, false, nothing), (spectrum, false, 2), (spectrum, false, 1),
-             (butterworth, true, nothing), (butterworth, true, 1)]
-    stem(filter_params, batch_size) = "data/test_offline_output_" * (filter_params === spectrum ? "spectrum" : "butterworth") *
-                                      "_batch_size_$batch_size"
+             (butterworth, true, nothing), (butterworth, true, 1),
+             (odd_butterworth, true, nothing), (odd_butterworth, true, 1)]
+    label(filter_params) = filter_params === spectrum ? "spectrum" : filter_params === butterworth ? "butterworth" : "odd_butterworth"
+    stem(filter_params, batch_size) = "data/test_offline_output_" * label(filter_params) * "_batch_size_$batch_size"
     try
         for (filter_params, maps, batch_size) in cases
             filter_config = OfflineFilterConfig(original_data_filename = "data/reference_sim.jld2",
@@ -174,6 +208,7 @@ end
         end
         @test "b_C5_scaled" in names(stem(spectrum, 1) * ".jld2")
         @test "u_Lagrangian_filtered_at_mean" in names(stem(butterworth, 1) * ".jld2")
+        @test "u_Lagrangian_filtered_at_mean" in names(stem(odd_butterworth, 1) * ".jld2")
     finally
         for (filter_params, _, batch_size) in cases
             rm(stem(filter_params, batch_size) * ".jld2", force = true)

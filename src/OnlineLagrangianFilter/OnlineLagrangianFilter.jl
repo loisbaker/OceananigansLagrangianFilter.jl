@@ -112,7 +112,7 @@ filter_config = OnlineFilterConfig( grid = grid,
 OnlineFilterConfig(50×1×20 RectilinearGrid{Float64, Periodic, Flat, Bounded} on CPU with 3×0×3 halo
 ├── Periodic x ∈ [-5000.0, 5000.0) regularly spaced with Δx=200.0
 ├── Flat y
-└── Bounded  z ∈ [-100.0, 0.0]     regularly spaced with Δz=5.0, "test_filter.jld2", ("b", "T"), ("u", "w"), (a1 = 1.421067568548072e-20, b1 = -7.071067811865475e-5, c1 = 3.535533905932738e-5, d1 = -3.535533905932738e-5, N_coeffs = 1, outputs = :combined), true, true, true, true, "", nothing, nothing, nothing, nothing, ())
+└── Bounded  z ∈ [-100.0, 0.0]     regularly spaced with Δz=5.0, "test_filter.jld2", ("b", "T"), ("u", "w"), (a1 = 1.421067568548072e-20, b1 = -7.071067811865475e-5, c1 = 3.535533905932738e-5, d1 = -3.535533905932738e-5, N_coeffs = 1, outputs = :combined, form = :online), true, true, true, true, "", nothing, nothing, nothing, nothing, ())
 ```
 
 
@@ -179,36 +179,22 @@ function OnlineFilterConfig(; grid::AbstractGrid,
         @info "Setting filter parameters to use Butterworth order $N, cutoff frequency $freq_c"
     else # !isnothing(filter_params) && isnothing(N) && isnothing(freq_c)
         # User has specified filter_params directly, but we should check it has the right fields
-        if haskey(filter_params, :N_coeffs)
-            if filter_params.N_coeffs == 0.5 # Single exponential special case
-                if !all((haskey(filter_params, :a1) , haskey(filter_params, :c1)))
-                    error("For N_coeffs=0.5, filter_params must have fields :a1, and :c1")
-                end
-            elseif Int(floor(filter_params.N_coeffs)) !== filter_params.N_coeffs
-                error("N_coeffs must be a positive integer or 0.5")
-            else
-                if !all((haskey(filter_params, Symbol(coeff,i)) for coeff in ["a","b","c","d"] for i in 1:filter_params.N_coeffs))
-                    error("For N_coeffs>0.5, filter_params must have fields :a1, :a2, ..., :b1, :b2, ..., :c1, :c2, ..., :d1, :d2, ...")
-                end
-            
-            end
-        else # N_coeffs isn't provided, but we might be able to infer it
-            if number_of_coefficient_fields(filter_params) > 0 && number_of_coefficient_fields(filter_params) % 4 == 0
-                filter_params = merge(filter_params, (N_coeffs = number_of_coefficient_fields(filter_params) ÷ 4,))
-                # But we still have to check that the right entries are there:
-                if !all((haskey(filter_params, Symbol(coeff,i)) for coeff in ["a","b","c","d"] for i in 1:filter_params.N_coeffs))
-                    error("filter_params must have fields :a1, :a2, ..., :b1, :b2, ..., :c1, :c2, ..., :d1, :d2, ...")
-                end
-            elseif number_of_coefficient_fields(filter_params) == 2
-                filter_params = merge(filter_params, (N_coeffs = 0.5,))
-                if !all((haskey(filter_params, :a1) , haskey(filter_params, :c1)))
-                    error("For a filter with two coefficients, filter_params must have fields :a1, and :c1")
-                end
-            else
-                error("filter_params must have either 2 coefficients (for single exponential) or a multiple of 4 coefficients, e.g. 2*N coefficients for Butterworth squared of order N, N even.")
-            
-            end
-
+        n_fields = number_of_coefficient_fields(filter_params)
+        if !haskey(filter_params, :N_coeffs) && n_fields % 4 == 0 # Infer N_coeffs from the number of coefficients
+            filter_params = merge(filter_params, (N_coeffs = n_fields ÷ 4,))
+        end
+        N_coeffs = get(filter_params, :N_coeffs, nothing)
+        if !(N_coeffs isa Integer && N_coeffs >= 0)
+            error("N_coeffs must be a non-negative integer, the number of terms (a_i, b_i, c_i, d_i). " *
+                  "A real exponential term has b_i = d_i = 0, e.g. (a1 = 0.5, b1 = 0, c1 = 1, d1 = 0).")
+        elseif !all(haskey(filter_params, Symbol(coeff, i)) for coeff in ("a", "b", "c", "d") for i in 1:N_coeffs)
+            error("filter_params must have fields :a1, :a2, ..., :b1, :b2, ..., :c1, :c2, ..., :d1, :d2, ... " *
+                  "(with b_i = d_i = 0 for a real exponential term)")
+        elseif N_coeffs == 0 && get(filter_params, :feedthrough, 0) == 0
+            error("A filter with N_coeffs = 0 has no terms, so it must have a non-zero feedthrough")
+        elseif get(filter_params, :form, :online) === :offline
+            error("filter_params is an offline filter (form = :offline), but this is the online filter. Use an online " *
+                  "filter, e.g. from set_online_BW_filter_params or filter_params_from_zpk.")
         end
     end
 
@@ -223,7 +209,8 @@ function OnlineFilterConfig(; grid::AbstractGrid,
     gain = zero_frequency_gain(filter_params, :forward)
     if !(gain ≈ 1)
         @warn "Filter coefficients are not normalised: the gain at zero frequency is $(round(gain; sigdigits = 4)), not 1, " *
-              "so a constant is not preserved. This is expected for a band-pass or spectral filter."
+              "so a constant is not preserved. This is expected for a band-pass or spectral filter. A filter from " *
+              "filter_params_from_zpk can be normalised with normalise = true."
         normalised = false
     end
 
@@ -241,7 +228,8 @@ function OnlineFilterConfig(; grid::AbstractGrid,
     compute_maps, regrid_to_mean = resolve_map_options(; compute_maps, regrid_to_mean, map_to_mean,
                                                        lagrangian, normalised,
                                                        supported_grid = regrid_supported_grid,
-                                                       combined_outputs = outputs === :combined)
+                                                       combined_outputs = outputs === :combined,
+                                                       feedthrough_only = filter_params.N_coeffs == 0)
 
     # Check relaxation fields are appropriate
     check_relaxation_options(relaxation_mask_func, relaxation_params, grid)

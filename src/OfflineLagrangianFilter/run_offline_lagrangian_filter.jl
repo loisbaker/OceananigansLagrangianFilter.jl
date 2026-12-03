@@ -36,7 +36,7 @@ Arguments
 function run_offline_Lagrangian_filter(config; batch_size::Union{Int, Nothing} = nothing)
 
     N_terms = config.filter_params.N_coeffs
-    if isnothing(batch_size) || N_terms == 0.5 || batch_size >= N_terms # N_terms = 0.5 is a single exponential
+    if isnothing(batch_size) || batch_size >= N_terms
         run_forward_and_backward_passes(config)
     else
         run_batches(config, batch_size)
@@ -138,8 +138,10 @@ function run_forward_and_backward_passes(config)
     # Reset simulation time to zero
     reset!(model.clock)
 
-    # Swap in the backward reader
+    # Swap in the backward reader, and read its data at t = 0 now, so that the first backward output has the
+    # negated velocities (the feedthrough of the mean velocities uses them)
     simulation.callbacks[:update_input_data] = Callback(update_input_data!, callsite = UpdateStateCallsite(), parameters = backward_reader)
+    update_input_data!(model, backward_reader)
 
     # Write outputs: the backward pass's contributions to the filtered fields
     restore_output_identity_counter!(identity_counter)

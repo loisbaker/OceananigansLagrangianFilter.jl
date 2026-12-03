@@ -34,7 +34,9 @@ function batch_filter_config(config, terms, n)
     batch_coefficients = NamedTuple(Symbol(x, j) => getproperty(filter_params, Symbol(x, i))
                                     for (j, i) in enumerate(terms) for x in ("a", "b", "c", "d"))
     other_params = NamedTuple(k => v for (k, v) in pairs(filter_params) if !occursin(r"^[abcd][0-9]+$", String(k)))
-    batch_filter_params = merge(other_params, batch_coefficients, (; N_coeffs = length(terms)))
+    # Only the first batch adds the feedthrough term
+    batch_filter_params = merge(other_params, batch_coefficients, (; N_coeffs = length(terms)),
+                                haskey(filter_params, :feedthrough) ? (; feedthrough = n == 1 ? filter_params.feedthrough : 0) : (;))
 
     batch_filename(filename) = filename[1:end-5] * "_batch$n.jld2"
     replacements = (; filter_params = batch_filter_params,
@@ -60,8 +62,8 @@ function merge_batch_output!(output_filename, batch_config, terms, n)
             jldopen(batch_config.output_filename, "r") do batch_file
                 n == 1 && copy_batch_shared_outputs!(merged_file, batch_file, filtered_names)
                 for name in filtered_names
-                    stem, kind, j = match(r"^(.*)_([CS])([0-9]+)_scaled$", name).captures
-                    merged_name = "$(stem)_$(kind)$(terms[parse(Int, j)])_scaled"
+                    m = match(r"^(.*)_([CS])([0-9]+)_scaled$", name) # The feedthrough output, <name>_D_scaled, isn't renumbered
+                    merged_name = isnothing(m) ? name : "$(m[1])_$(m[2])$(terms[parse(Int, m[3])])_scaled"
                     copy_jld2_path!(batch_file, "timeseries/$name", merged_file, "timeseries/$merged_name")
                 end
             end

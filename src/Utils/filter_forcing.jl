@@ -10,7 +10,7 @@
 #   map, cosine:     d/dt xiC = -c/(c^2+d^2) u + M (-c xiC - d xiS) [- R/T_relax (xiC - u (d^2-c^2)/(M (c^2+d^2)^2))]
 #   map, sine:       d/dt xiS = -d/(c^2+d^2) u + M (-c xiS + d xiC) [- R/T_relax (xiS - u (-2cd)/(M (c^2+d^2)^2))]
 #
-# The single exponential (N_coeffs = 0.5) has d = 0 and no sine fields. The bracketed boundary
+# A real exponential term (b = d = 0) has no sine field. The bracketed boundary
 # relaxation towards the local equilibrium is only included if `relaxation_mask_func` is given;
 # R = relaxation_mask_func(x..., relaxation_params) is the relaxation mask, and
 # T_relax = relaxation_params.timescale. M = frequency_scale_func(x..., deps..., frequency_scale_params)
@@ -250,16 +250,15 @@ Returns a `NamedTuple` with one `DiscreteForcing` for each filtered tracer.
 function create_forcing(filtered_vars::Tuple{Vararg{Symbol}}, config::AbstractConfig)
     filter_params = config.filter_params
     label = config.label
-    exponential = filter_params.N_coeffs == 0.5
-    N_terms = exponential ? 1 : filter_params.N_coeffs
     relaxation = boundary_relaxation(config)
     scale = frequency_scale(config)
 
     forcing = Dict{Symbol, DiscreteForcing}()
 
-    for i in 1:N_terms
+    for i in 1:filter_params.N_coeffs
+        exponential = real_term(filter_params, i)
         c = getproperty(filter_params, Symbol("c", i))
-        d = exponential ? 0 : getproperty(filter_params, Symbol("d", i))
+        d = getproperty(filter_params, Symbol("d", i))
 
         for var_name in config.var_names_to_filter
             C = Symbol(var_name, label, "_C", i)
