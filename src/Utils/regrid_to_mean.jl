@@ -144,6 +144,20 @@ end
     if fluid_point
         r, J = mean_position_residual(f, y, xi, nodes, kinds, Ns, periods)
         m = merit(r, h)
+
+        # Fixed-point steps x ← y - xi(x) first, until the label is within a cell, while they reduce the residual: they
+        # move the label by the whole displacement at once, which Newton's method started at y may not reach when the
+        # displacement is many cells (e.g. the lag of an online filter). Newton's method then converges from there.
+        n = 0
+        while (m > 1) & (n < maxiter)
+            n += 1
+            new_f = (f[1] - r[1] / h[1], f[2] - r[2] / h[2], f[3] - r[3] / h[3])
+            new_r, new_J = mean_position_residual(new_f, y, xi, nodes, kinds, Ns, periods)
+            new_m = merit(new_r, h)
+            new_m < m || break
+            f, r, J, m = new_f, new_r, new_J, new_m
+        end
+
         n = 0
         while (m > tol^2) & (n < maxiter)
             n += 1
