@@ -181,6 +181,34 @@ function term_coefficients(filter_params, i, quantity, s)
     end
 end
 
+# The coefficients of the C and S tracers in the combined output of one component: the sum of its cosine and sine terms
+combined_coefficients((cosine, sine)) = isnothing(sine) ? (cosine[1], nothing) : (cosine[1] + sine[1], cosine[2] + sine[2])
+
+# The combined output, the sum over components n of α[n] C[n] + β[n] S[n], in one kernel. (A chain of `+` operations
+# over the components has a type too deep for the GPU compiler at higher filter orders, e.g. the online N = 8 filter.)
+@inline filter_term(i, j, k, C, S, α, β) = @inbounds α * C[i, j, k] + β * S[i, j, k]
+
+@inline function filter_sum(i, j, k, grid, Cs, Ss, αs, βs)
+    total = filter_term(i, j, k, Cs[1], Ss[1], αs[1], βs[1])
+    for n in 2:length(Cs)
+        total += filter_term(i, j, k, Cs[n], Ss[n], αs[n], βs[n])
+    end
+    return total
+end
+
+# The sum of the terms of the combined output of quantity `q`, or nothing if the filter has no terms. A real term has
+# no S tracer, so its C tracer stands in with a zero coefficient, keeping the tuples of one type for the kernel loop.
+function combined_terms(filter_params, q, s, gC, gS)
+    N_coeffs = filter_params.N_coeffs
+    N_coeffs == 0 && return nothing
+    coefficients = Tuple(combined_coefficients(term_coefficients(filter_params, i, q.quantity, s)) for i in 1:N_coeffs)
+    Cs = Tuple(gC(i) for i in 1:N_coeffs)
+    Ss = Tuple(real_term(filter_params, i) ? gC(i) : gS(i) for i in 1:N_coeffs)
+    αs = Tuple(float(α) for (α, β) in coefficients)
+    βs = Tuple(isnothing(β) ? zero(float(α)) : float(β) for (α, β) in coefficients)
+    return KernelFunctionOperation{Center, Center, Center}(filter_sum, Cs[1].grid, Cs, Ss, αs, βs)
+end
+
 # The linear combination of the C and S tracers with the given coefficients, leaving out zero coefficients
 scaled_tracers((cC, cS), gC, gS) = cS == 0 ? cC * gC : cC == 0 ? cS * gS : cC * gC + cS * gS
 
@@ -203,14 +231,7 @@ function add_filtered_outputs!(outputs_dict, tracers, filter_params, q, s, outpu
                                                   plus(terms, ft)
 
     if outputs === :combined
-        total = nothing
-        for i in 1:N_coeffs
-            cosine, sine = term_coefficients(filter_params, i, q.quantity, s)
-            term = isnothing(sine) ? cosine[1] * gC(i) :
-                                     (cosine[1] + sine[1]) * gC(i) + (cosine[2] + sine[2]) * gS(i)
-            total = plus(total, term)
-        end
-        outputs_dict[q.combined_name] = output(total, feedthrough_term)
+        outputs_dict[q.combined_name] = output(combined_terms(filter_params, q, s, gC, gS), feedthrough_term)
     else
         for (i, has_cosine, has_sine) in filter_terms(filter_params)
             cosine, sine = term_coefficients(filter_params, i, q.quantity, s)
