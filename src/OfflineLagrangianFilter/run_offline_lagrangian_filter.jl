@@ -138,8 +138,10 @@ function run_forward_and_backward_passes(config)
     # Reset simulation time to zero
     reset!(model.clock)
 
-    # Swap in the backward reader
+    # Swap in the backward reader, and read its data at t = 0 now, so that the first backward output has the
+    # negated velocities (the feedthrough of the mean velocities uses them)
     simulation.callbacks[:update_input_data] = Callback(update_input_data!, callsite = UpdateStateCallsite(), parameters = backward_reader)
+    update_input_data!(model, backward_reader)
 
     # Write outputs: the backward pass's contributions to the filtered fields
     restore_output_identity_counter!(identity_counter)
