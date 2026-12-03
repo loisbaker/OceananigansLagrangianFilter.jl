@@ -13,15 +13,23 @@ Oceananigans = "9e8cae18-63c1-5223-a75c-80ca9d6e9a09"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 Reexport = "189a3867-3050-52da-a836-e630ba90ab69"
 
+[weakdeps]
+DSP = "717857b8-e6f2-59f4-9121-6e50c889abd2"
+
+[extensions]
+OceananigansLagrangianFilterDSPExt = "DSP"
+
 [extras]
 CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
+DSP = "717857b8-e6f2-59f4-9121-6e50c889abd2"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["CUDA", "Test"]
+test = ["CUDA", "DSP", "Test"]
 
 [compat]
 CUDA = "5, 6"
+DSP = "0.8"
 DataStructures = "0.18"
 DocStringExtensions = "0.10"
 JLD2 = "0.6"

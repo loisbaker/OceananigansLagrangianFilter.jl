@@ -3,7 +3,7 @@
     grid = RectilinearGrid(CPU(), size = (4, 4), x = (-1, 1), z = (-1, 0),
                             topology = (Periodic, Flat, Bounded))
 
-    @testset "single-exponential filter (N_coeffs = 0.5)" begin
+    @testset "single-exponential filter (N = 1)" begin
         filter_config = OnlineFilterConfig(grid = grid, var_names_to_filter = ("b",),
                                             velocity_names = ("u", "w"), N = 1, freq_c = 1e-4)
         filtered_vars = create_filtered_vars(filter_config)
@@ -225,7 +225,7 @@ end
     mask_func(x, z, p) = p.a + x * z # varies in space (and isn't symmetric in x and z), to check it's evaluated at the cell centre
     relax_timescale = 1hour
 
-    for N in (1, 2) # single exponential and N_coeffs = 1
+    for N in (1, 2, 3) # a real exponential, a complex pair, and both
         config_norelax = OnlineFilterConfig(grid = grid, var_names_to_filter = ("b",),
                                             velocity_names = ("u", "w"), N = N, freq_c = 1e-4)
         config_relax = OnlineFilterConfig(grid = grid, var_names_to_filter = ("b",),
@@ -252,14 +252,14 @@ end
         value(name) = getproperty(fields, name)[i, 1, k]
         mask = mask_func(Oceananigans.Grids.xnode(i, grid, Center()), Oceananigans.Grids.znode(k, grid, Center()), (; a = 0.5))
 
-        for j in 1:(p.N_coeffs == 0.5 ? 1 : p.N_coeffs)
+        for j in 1:p.N_coeffs
             c = getproperty(p, Symbol("c", j))
-            d = p.N_coeffs == 0.5 ? 0 : getproperty(p, Symbol("d", j))
+            d = getproperty(p, Symbol("d", j))
             # Relaxation is towards the local equilibrium of each tracer (C, and S if there is one)
             targets = Dict(Symbol("b_C", j) => value(:b) * c / (c^2 + d^2),
                            Symbol("xi_u_C", j) => value(:u) * (d^2 - c^2) / (c^2 + d^2)^2,
                            Symbol("xi_w_C", j) => value(:w) * (d^2 - c^2) / (c^2 + d^2)^2)
-            if p.N_coeffs != 0.5
+            if hasproperty(fields, Symbol("b_S", j))
                 targets[Symbol("b_S", j)] = value(:b) * d / (c^2 + d^2)
                 targets[Symbol("xi_u_S", j)] = value(:u) * (-2c * d) / (c^2 + d^2)^2
                 targets[Symbol("xi_w_S", j)] = value(:w) * (-2c * d) / (c^2 + d^2)^2
@@ -300,7 +300,7 @@ end
     i, k = 2, 3
     x, z = Oceananigans.Grids.xnode(i, grid, Center()), Oceananigans.Grids.znode(k, grid, Center())
     M = M_func(x, z, (; m))
-    for N in (1, 2) # single exponential and N_coeffs = 1
+    for N in (1, 2, 3) # a real exponential, a complex pair, and both
         filtered_vars = create_filtered_vars(config(N))
         fields = merge((; u = XFaceField(grid), w = ZFaceField(grid), b = CenterField(grid)),
                        NamedTuple(name => CenterField(grid) for name in filtered_vars))

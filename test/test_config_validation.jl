@@ -110,7 +110,7 @@ end
 
     # Likewise for un-normalised filter coefficients
     config = @test_logs (:warn, r"not normalised") match_mode=:any OfflineFilterConfig(; base..., N = nothing, freq_c = nothing,
-                                                                                         filter_params = (a1 = 1.0, c1 = 1.0))
+                                                                                         filter_params = (a1 = 1.0, b1 = 0.0, c1 = 1.0, d1 = 0.0))
     @test config.compute_maps && !config.regrid_to_mean
 
     # The removed option map_to_mean gives an error explaining what to use instead
@@ -306,4 +306,146 @@ end
     @test zero_frequency_gain(set_online_BW_filter_params(N = 2, freq_c = 1e-4), :forward) ≈ 1
     spectrum = set_offline_spectrum_filter_params(alpha = 1e-4, freqs = [1e-3, 2e-3])
     @test zero_frequency_gain(spectrum, :both) ≈ sum(2 * spectrum[Symbol("a$i")] * 1e-4 / (1e-8 + w^2) for (i, w) in enumerate([1e-3, 2e-3]))
+end
+
+@testset "General filters: real exponential and complex pair terms" begin
+    base = (; original_data_filename = "data/reference_sim.jld2", var_names_to_filter = ("b",), velocity_names = ("u", "w"))
+    grid = RectilinearGrid(CPU(), size = (4, 4), x = (-1, 1), z = (-1, 0), topology = (Periodic, Flat, Bounded))
+    ω = collect(range(-5e-4, 5e-4, length = 201))
+
+    # Butterworth filters of any order, with a real exponential term for odd N
+    for N in 1:5
+        offline = set_offline_BW2_filter_params(N = N, freq_c = 1e-4)
+        online = set_online_BW_filter_params(N = N, freq_c = 1e-4)
+        @test offline.N_coeffs == online.N_coeffs == cld(N, 2)
+        @test get_frequency_response(freq = ω, filter_params = offline) ≈ 1 ./ (1 .+ (ω ./ 1e-4) .^ (2N))
+        @test abs2.(get_frequency_response(freq = ω, filter_params = online, direction = :forward)) ≈ 1 ./ (1 .+ (ω ./ 1e-4) .^ (2N))
+    end
+
+    # A real exponential term only has a cosine variable
+    config = OfflineFilterConfig(; base..., N = 3, freq_c = 1e-4, compute_maps = true)
+    @test Set(create_filtered_vars(config)) == Set([:b_C1, :b_S1, :b_C2, :xi_u_C1, :xi_u_S1, :xi_u_C2, :xi_w_C1, :xi_w_S1, :xi_w_C2])
+
+    # A single exponential is one real exponential term, and the old form (a1, c1) with N_coeffs = 0.5 is an error
+    single = set_offline_BW2_filter_params(N = 1, freq_c = 1e-4)
+    @test single.N_coeffs == 1 && single.b1 == 0 && single.d1 == 0
+    @test create_filtered_vars(OfflineFilterConfig(; base..., N = 1, freq_c = 1e-4, compute_maps = false, regrid_to_mean = false, compute_mean_velocities = false)) == (:b_C1,)
+    @test_throws r"real exponential" OfflineFilterConfig(; base..., filter_params = (a1 = 0.5e-4, c1 = 1e-4, N_coeffs = 0.5))
+    @test_throws r"real exponential" OfflineFilterConfig(; base..., filter_params = (a1 = 0.5e-4, c1 = 1e-4))
+
+    # Any mix of terms, e.g. two real exponentials and a complex pair
+    mixed = (a1 = 0.3e-4, b1 = 0, c1 = 1e-4, d1 = 0, a2 = 0.2e-4, b2 = 0, c2 = 2e-4, d2 = 0, a3 = 0.1e-4, b3 = 0.1e-4, c3 = 1e-4, d3 = 1e-4)
+    mixed_config = OnlineFilterConfig(; grid, var_names_to_filter = ("b",), velocity_names = ("u", "w"), filter_params = mixed)
+    @test mixed_config.filter_params.N_coeffs == 3
+    @test Set(filter(n -> startswith(String(n), "b_"), create_filtered_vars(mixed_config))) == Set([:b_C1, :b_C2, :b_C3, :b_S3])
+    @test get_frequency_response(freq = ω, filter_params = mixed_config.filter_params, direction = :forward) ≈
+          0.3e-4 ./ (1e-4 .+ im .* ω) .+ 0.2e-4 ./ (2e-4 .+ im .* ω) .+
+          0.5 .* ((0.1e-4 + 0.1e-4im) ./ (1e-4 .+ im .* (1e-4 .+ ω)) .+ (0.1e-4 - 0.1e-4im) ./ (1e-4 .+ im .* (ω .- 1e-4)))
+end
+
+@testset "Feedthrough" begin
+    base = (; original_data_filename = "data/reference_sim.jld2", var_names_to_filter = ("b",), velocity_names = ("u", "w"))
+    grid = RectilinearGrid(CPU(), size = (4, 4), x = (-1, 1), z = (-1, 0), topology = (Periodic, Flat, Bounded))
+    ω = collect(range(-5e-4, 5e-4, length = 201))
+
+    # The feedthrough D δ(t) adds D to the frequency response, once for the offline filter, so a Butterworth filter
+    # scaled by 1 - D with a feedthrough D is still normalised
+    D = 0.3
+    bw = set_offline_BW2_filter_params(N = 3, freq_c = 1e-4)
+    with_D = merge(bw, NamedTuple(k => (1 - D) * bw[k] for k in (:a1, :b1, :a2, :b2)), (feedthrough = D,))
+    @test get_frequency_response(freq = ω, filter_params = with_D) ≈ D .+ (1 - D) ./ (1 .+ (ω ./ 1e-4) .^ 6)
+    @test get_frequency_response(freq = ω, filter_params = with_D, term = "D") ≈ fill(D, length(ω))
+    @test OfflineFilterConfig(; base..., filter_params = with_D).regrid_to_mean # normalised, so not turned off
+    @test get_weight_function(t = [0.0, 1e4], tref = 0, filter_params = (N_coeffs = 0, feedthrough = D)) == [0.0, 0.0] # only the smooth part
+
+    # A filter can be only a feedthrough (N_coeffs = 0), but not nothing at all
+    @test OfflineFilterConfig(; base..., filter_params = (feedthrough = 1.0,)).filter_params.N_coeffs == 0
+    @test_throws r"non-zero feedthrough" OfflineFilterConfig(; base..., filter_params = (N_coeffs = 0,))
+
+    # Online, a feedthrough gives D times the original field, and D times the velocity (at cell centres) for the mean velocity
+    online = OnlineFilterConfig(; grid, var_names_to_filter = ("b",), velocity_names = ("u", "w"), compute_maps = false,
+                                  regrid_to_mean = false, filter_params = (N_coeffs = 0, feedthrough = D))
+    @test create_filtered_vars(online) == ()
+    model = NonhydrostaticModel(grid; tracers = (:b,))
+    set!(model, b = (x, z) -> 1 + x, u = 2.0)
+    outputs = create_output_fields(model, online)
+    @test interior(Field(outputs["b_Lagrangian_filtered"])) ≈ D .* interior(model.tracers.b)
+    @test all(interior(Field(outputs["u_Lagrangian_filtered"])) .≈ D * 2.0)
+
+    # Separate outputs have a feedthrough term, which isn't renumbered (and the maps have none)
+    separate = OfflineFilterConfig(; base..., filter_params = merge(with_D, (outputs = :separate,)), regrid_to_mean = false)
+    names = OceananigansLagrangianFilter.Utils.filtered_output_names(separate)
+    @test "b_D_scaled" in names && "u_D_scaled" in names && !("xi_u_D_scaled" in names)
+end
+
+@testset "offline_from_online" begin
+    ω = collect(range(-5e-4, 5e-4, length = 201))
+    # The squared online Butterworth filter is the offline Butterworth filter
+    for N in 1:6
+        offline = set_offline_BW2_filter_params(N = N, freq_c = 1e-4)
+        squared = offline_from_online(set_online_BW_filter_params(N = N, freq_c = 1e-4))
+        @test squared.N_coeffs == offline.N_coeffs
+        @test all(isapprox(getproperty(squared, Symbol(x, i)), getproperty(offline, Symbol(x, i)); atol = 1e-12)
+                  for x in ("a", "b", "c", "d") for i in 1:offline.N_coeffs)
+    end
+
+    # In general, the offline response is the squared magnitude of the online response, including the feedthrough
+    online = (a1 = 0.3e-4, b1 = 0, c1 = 1e-4, d1 = 0, a2 = 0.2e-4, b2 = -0.1e-4, c2 = 1e-4, d2 = 2e-4, N_coeffs = 2, feedthrough = 0.2)
+    offline = offline_from_online(online)
+    @test offline.feedthrough ≈ 0.04 && offline.b1 == 0 && offline.d1 == 0
+    @test get_frequency_response(freq = ω, filter_params = offline) ≈
+          abs2.(get_frequency_response(freq = ω, filter_params = online, direction = :forward))
+end
+
+@testset "filter_params_from_zpk with DSP" begin
+    ω = collect(range(-6e-4, 6e-4, length = 241))
+    ωc, ω1, ω2 = 1e-4, 1e-4, 2e-4
+    # Each shape, and whether it has its passband ripple at zero frequency (even-order Chebyshev1 and Elliptic)
+    shapes = [(Butterworth(3), false), (Butterworth(4), false), (Chebyshev1(3, 1), false), (Chebyshev1(4, 1), true),
+              (Chebyshev2(3, 40), false), (Chebyshev2(4, 40), false), (Elliptic(3, 0.5, 40), false), (Elliptic(4, 0.5, 40), true)]
+    types = [Lowpass(ωc), Highpass(ωc), Bandpass(ω1, ω2), Bandstop(ω1, ω2)]
+    for (shape, even_ripple) in shapes, type in types
+        f = analogfilter(type, shape)
+        if even_ripple && type isa Union{Lowpass, Bandstop} # Gain below 1 at zero frequency
+            @test real(get_frequency_response(freq = [0.0], filter_params = filter_params_from_zpk(f), direction = :forward)[1]) < 1
+            normalised = filter_params_from_zpk(f; normalise = true)
+            @test real(get_frequency_response(freq = [0.0], filter_params = normalised, direction = :forward)[1]) ≈ 1
+            @test get_frequency_response(freq = ω, filter_params = normalised, direction = :forward) ≈ freqresp(f, ω) ./ freqresp(f, [0.0])[1]
+            continue
+        end
+        online = filter_params_from_zpk(f)
+        # The online response is the filter's response H(iω), and the offline response its squared magnitude
+        H = freqresp(f, ω)
+        @test get_frequency_response(freq = ω, filter_params = online, direction = :forward) ≈ H
+        @test get_frequency_response(freq = ω, filter_params = offline_from_online(online)) ≈ abs2.(H)
+        @test get(online, :feedthrough, 0.0) ≈ real(freqresp(f, [1e3])[1]) atol = 1e-6 # the high-frequency limit
+    end
+
+    # The DSP Butterworth filter is the package's
+    butterworth = filter_params_from_zpk(analogfilter(Lowpass(ωc), Butterworth(5)))
+    @test get_frequency_response(freq = ω, filter_params = offline_from_online(butterworth)) ≈
+          get_frequency_response(freq = ω, filter_params = set_offline_BW2_filter_params(N = 5, freq_c = ωc))
+
+    # Only stable, real, analog filters with simple poles can be used
+    @test_throws r"analog" filter_params_from_zpk(digitalfilter(Lowpass(0.2), Butterworth(2)))
+    @test_throws r"left half plane" filter_params_from_zpk(ComplexF64[], [1.0 + 0im], 1.0)
+    @test_throws r"simple" filter_params_from_zpk(ComplexF64[], [-1.0 + 0im, -1.0 + 0im], 1.0)
+    @test_throws r"poles must come in complex conjugate" filter_params_from_zpk(ComplexF64[], [-1.0 + 1im], 1.0)
+    @test_throws r"zeros must come in complex conjugate" filter_params_from_zpk([1.0im], [-1.0 + 1im, -1.0 - 1im], 1.0)
+    @test_throws r"at most as many zeros" filter_params_from_zpk([0.0im, 0.0im], [-1.0 + 0im], 1.0)
+
+    # Online and offline filters can't be swapped
+    base = (; original_data_filename = "data/reference_sim.jld2", var_names_to_filter = ("b",), velocity_names = ("u", "w"))
+    grid = RectilinearGrid(CPU(), size = (4, 4), x = (-1, 1), z = (-1, 0), topology = (Periodic, Flat, Bounded))
+    online = filter_params_from_zpk(analogfilter(Lowpass(ωc), Butterworth(3)))
+    @test_throws r"offline_from_online" OfflineFilterConfig(; base..., filter_params = online)
+    @test_throws r"offline filter" OnlineFilterConfig(; grid, var_names_to_filter = ("b",), velocity_names = ("u", "w"),
+                                                       filter_params = set_offline_BW2_filter_params(N = 3, freq_c = ωc))
+    @test_throws r"already an offline" offline_from_online(offline_from_online(online))
+    @test OfflineFilterConfig(; base..., filter_params = offline_from_online(online)).filter_params.form === :offline
+
+    # An unnormalised lowpass filter (passband ripple at zero frequency) can be used, but isn't regridded
+    rippled = offline_from_online(filter_params_from_zpk(analogfilter(Lowpass(ωc), Elliptic(4, 0.5, 40))))
+    @test !(@test_logs (:warn, r"normalise = true") match_mode=:any OfflineFilterConfig(; base..., filter_params = rippled)).regrid_to_mean
+    @test_throws r"can't be normalised" filter_params_from_zpk(analogfilter(Highpass(ωc), Butterworth(2)); normalise = true)
 end

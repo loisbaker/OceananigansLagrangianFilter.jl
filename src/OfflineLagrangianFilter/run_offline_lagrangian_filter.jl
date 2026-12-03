@@ -36,7 +36,7 @@ Arguments
 function run_offline_Lagrangian_filter(config; batch_size::Union{Int, Nothing} = nothing)
 
     N_terms = config.filter_params.N_coeffs
-    if isnothing(batch_size) || N_terms == 0.5 || batch_size >= N_terms # N_terms = 0.5 is a single exponential
+    if isnothing(batch_size) || batch_size >= N_terms
         run_forward_and_backward_passes(config)
     else
         run_batches(config, batch_size)

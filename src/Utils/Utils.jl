@@ -31,7 +31,7 @@ include("file_utils.jl")
 include("post_processing.jl")
 include("regrid_to_mean.jl")
 
-export create_buffered_reader, set_offline_BW2_filter_params, set_online_BW_filter_params, set_offline_spectrum_filter_params, set_online_spectrum_filter_params
+export create_buffered_reader, set_offline_BW2_filter_params, set_online_BW_filter_params, offline_from_online, filter_params_from_zpk, set_offline_spectrum_filter_params, set_online_spectrum_filter_params
 export create_original_vars, create_filtered_vars, create_forcing, create_output_fields
 export update_input_data!, initialise_filtered_vars_from_data, initialise_filtered_vars_from_model, zero_closure_for_filtered_vars, filtered_vars_advection
 export sum_forward_backward_contributions!, regrid_to_mean_position!, change_sign_of_map_variables!

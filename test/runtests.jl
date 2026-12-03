@@ -13,6 +13,7 @@ using Test
 import CUDA
 using Oceananigans.Units
 using OceananigansLagrangianFilter
+using DSP
 
 include("test_utils.jl")
 

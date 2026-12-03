@@ -28,7 +28,7 @@ import Oceananigans.OutputWriters: default_included_properties
 export OfflineFilterConfig, run_offline_Lagrangian_filter, LagrangianFilter
 
 using ..Utils
-using ..Utils: resolve_map_options, filter_output_options, filtered_output_names, number_of_coefficient_fields, zero_frequency_gain, check_relaxation_options, check_frequency_scale_options
+using ..Utils: resolve_map_options, filter_output_options, filtered_output_names, number_of_coefficient_fields, zero_frequency_gain, real_term, check_relaxation_options, check_frequency_scale_options
 
 include("run_offline_lagrangian_filter.jl")
 include("filter_term_batches.jl")
@@ -395,44 +395,29 @@ any other velocity components will be zero by default."
         @info "Setting filter parameters to use Butterworth squared, order $N, cutoff frequency $freq_c"
     else # !isnothing(filter_params) && isnothing(N) && isnothing(freq_c)
         # User has specified filter_params directly, but we should check it has the right fields
-        if haskey(filter_params, :N_coeffs)
-            if filter_params.N_coeffs == 0.5 # Single exponential special case
-                if !all((haskey(filter_params, :a1) , haskey(filter_params, :c1)))
-                    error("For N_coeffs=0.5, filter_params must have fields :a1, and :c1")
-                end
-            elseif Int(floor(filter_params.N_coeffs)) !== filter_params.N_coeffs
-                error("N_coeffs must be a positive integer or 0.5")
-            else
-
-                if !all((haskey(filter_params, Symbol(coeff,i)) for coeff in ["a","b","c","d"] for i in 1:filter_params.N_coeffs))
-                    error("For N_coeffs>0.5, filter_params must have fields :a1, :a2, ..., :b1, :b2, ..., :c1, :c2, ..., :d1, :d2, ...")
-                end
-            
-            end
-        else # N_coeffs isn't provided, but we might be able to infer it
-            if number_of_coefficient_fields(filter_params) > 0 && number_of_coefficient_fields(filter_params) % 4 == 0
-                filter_params = merge(filter_params, (N_coeffs = number_of_coefficient_fields(filter_params) ÷ 4,))
-                # But we still have to check that the right entries are there:
-                if !all((haskey(filter_params, Symbol(coeff,i)) for coeff in ["a","b","c","d"] for i in 1:filter_params.N_coeffs))
-                    error("filter_params must have fields :a1, :a2, ..., :b1, :b2, ..., :c1, :c2, ..., :d1, :d2, ...")
-                end
-            elseif number_of_coefficient_fields(filter_params) == 2
-                filter_params = merge(filter_params, (N_coeffs = 0.5,))
-                if !all((haskey(filter_params, :a1) , haskey(filter_params, :c1)))
-                    error("For a filter with two coefficients, filter_params must have fields :a1, and :c1")
-                end
-            else
-                error("filter_params must have either 2 coefficients (for single exponential) or a multiple of 4 coefficients, e.g. 2*N coefficients for Butterworth squared of order N, N even.")
-            
-            end
-
+        n_fields = number_of_coefficient_fields(filter_params)
+        if !haskey(filter_params, :N_coeffs) && n_fields % 4 == 0 # Infer N_coeffs from the number of coefficients
+            filter_params = merge(filter_params, (N_coeffs = n_fields ÷ 4,))
+        end
+        N_coeffs = get(filter_params, :N_coeffs, nothing)
+        if !(N_coeffs isa Integer && N_coeffs >= 0)
+            error("N_coeffs must be a non-negative integer, the number of terms (a_i, b_i, c_i, d_i). " *
+                  "A real exponential term has b_i = d_i = 0, e.g. (a1 = 0.5, b1 = 0, c1 = 1, d1 = 0).")
+        elseif !all(haskey(filter_params, Symbol(coeff, i)) for coeff in ("a", "b", "c", "d") for i in 1:N_coeffs)
+            error("filter_params must have fields :a1, :a2, ..., :b1, :b2, ..., :c1, :c2, ..., :d1, :d2, ... " *
+                  "(with b_i = d_i = 0 for a real exponential term)")
+        elseif N_coeffs == 0 && get(filter_params, :feedthrough, 0) == 0
+            error("A filter with N_coeffs = 0 has no terms, so it must have a non-zero feedthrough")
+        elseif get(filter_params, :form, :offline) === :online
+            error("filter_params is an online filter (form = :online). For the offline filter with the squared magnitude of its " *
+                  "response, use offline_from_online(filter_params).")
         end
     end
 
     # Check the output options of the filter
     outputs, sine_parity = filter_output_options(filter_params)
-    if sine_parity === :odd && filter_params.N_coeffs == 0.5
-        error("sine_parity = :odd requires sine terms, but a single exponential filter (N_coeffs = 0.5) has none.")
+    if sine_parity === :odd && all(real_term(filter_params, i) for i in 1:filter_params.N_coeffs)
+        error("sine_parity = :odd requires sine terms, but this filter has no sine terms (only real exponentials).")
     end
 
     # Check normalisation of filter coefficients (unit gain at zero frequency, so a constant is preserved)
@@ -440,7 +425,8 @@ any other velocity components will be zero by default."
     gain = zero_frequency_gain(filter_params, :both)
     if !(gain ≈ 1)
         @warn "Filter coefficients are not normalised: the gain at zero frequency is $(round(gain; sigdigits = 4)), not 1, " *
-              "so a constant is not preserved. This is expected for a band-pass or spectral filter."
+              "so a constant is not preserved. This is expected for a band-pass or spectral filter. A filter from " *
+              "filter_params_from_zpk can be normalised with normalise = true."
         normalised = false
     end
 
@@ -477,7 +463,8 @@ any other velocity components will be zero by default."
     compute_maps, regrid_to_mean = resolve_map_options(; compute_maps, regrid_to_mean, map_to_mean,
                                                        lagrangian, normalised,
                                                        supported_grid = regrid_supported_grid,
-                                                       combined_outputs = outputs === :combined)
+                                                       combined_outputs = outputs === :combined,
+                                                       feedthrough_only = filter_params.N_coeffs == 0)
 
     # Warn if Eulerian filter is being calculated twice
     if compute_Eulerian_filter && !lagrangian

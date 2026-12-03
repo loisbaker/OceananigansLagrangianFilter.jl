@@ -53,7 +53,8 @@ an error if given.
 
 Returns the reconciled `(compute_maps, regrid_to_mean)`.
 """
-function resolve_map_options(; compute_maps, regrid_to_mean, map_to_mean, lagrangian, normalised, supported_grid, combined_outputs)
+function resolve_map_options(; compute_maps, regrid_to_mean, map_to_mean, lagrangian, normalised, supported_grid, combined_outputs,
+                             feedthrough_only = false)
     if !isnothing(map_to_mean)
         error("The option `map_to_mean` has been removed. Use `compute_maps` to solve for and output the " *
               "displacement maps, and `regrid_to_mean` to interpolate the filtered fields to the mean position.")
@@ -81,6 +82,12 @@ function resolve_map_options(; compute_maps, regrid_to_mean, map_to_mean, lagran
         regrid_to_mean = false
     end
 
+    if feedthrough_only && (compute_maps || regrid_to_mean)
+        @warn "The filter only has a feedthrough term (N_coeffs = 0), so the mean position is the current position. " *
+              "Setting compute_maps = false and regrid_to_mean = false."
+        compute_maps, regrid_to_mean = false, false
+    end
+
     # Regridding uses the maps
     if regrid_to_mean && !compute_maps
         @warn "regrid_to_mean = true requires the maps, so setting compute_maps = true."
@@ -104,11 +111,9 @@ maps_needed(config::AbstractConfig) = config.compute_maps || config.compute_mean
 Creates a `Tuple` of `Symbol`s representing the names of the filtered tracer
 variables.
 
-* For a single-exponential filter (`N_coeffs = 0.5`), the function generates
-  names with a `_C1` suffix.
-* For a multi-coefficient filter (`N_coeffs > 0.5`), it generates pairs of
-  names for each coefficient, suffixed with `_C#` and `_S#`, where `#` is the
-  coefficient index.
+Each term `#` of the filter has a cosine variable, suffixed with `_C#`, and a sine
+variable, suffixed with `_S#`, unless it is a real exponential (`b = d = 0`), which
+only has a cosine variable.
 
 If `compute_maps` or `compute_mean_velocities` is enabled in the configuration,
 additional symbols are created for the spatial mapping variables corresponding
@@ -130,45 +135,28 @@ function create_filtered_vars(config::AbstractConfig)
     var_names_to_filter = config.var_names_to_filter
     velocity_names = config.velocity_names
     filter_params = config.filter_params
-    compute_mean_velocities = config.compute_mean_velocities
     N_coeffs = filter_params.N_coeffs
     label = config.label
 
-    if N_coeffs == 0.5 # special case, single exponential only has a cosine component
-        gC_symbols = Symbol[]
-        for var_name in var_names_to_filter
-            push!(gC_symbols, Symbol(var_name, label, "_C1"))
+    gC_symbols = Symbol[]
+    gS_symbols = Symbol[]
+
+    for var_name in var_names_to_filter
+        for i in 1:N_coeffs
+            push!(gC_symbols, Symbol(var_name, label, "_C", i))
+            real_term(filter_params, i) || push!(gS_symbols, Symbol(var_name, label, "_S", i))
         end
-        # May also need xi maps. We need one for every velocity dimension, so lets use the velocity names to name them
-        if maps_needed(config)
-            for vel_name in velocity_names
-                push!(gC_symbols, Symbol("xi_", vel_name, label,"_C1"))
-            end
-        end
-
-        return Tuple(gC_symbols)
-
-    else
-        gC_symbols = Symbol[]
-        gS_symbols = Symbol[]
-
-        for var_name in var_names_to_filter
-            for i in 1:N_coeffs
-                push!(gC_symbols, Symbol(var_name, label, "_C", i))
-                push!(gS_symbols, Symbol(var_name, label, "_S", i))
-            end
-        end
-
-        # May also need xi maps. We need one for every velocity dimension, so lets use the velocity names to name them
-        if maps_needed(config)
-            for vel_name in velocity_names
-                for i in 1:N_coeffs
-                    push!(gC_symbols, Symbol("xi_", vel_name, label, "_C", i))
-                    push!(gS_symbols, Symbol("xi_", vel_name, label, "_S", i))
-                end
-            end
-        end
-
-        return (Tuple(gC_symbols)..., Tuple(gS_symbols)...)
     end
+
+    # May also need xi maps. We need one for every velocity dimension, so lets use the velocity names to name them
+    if maps_needed(config)
+        for vel_name in velocity_names
+            for i in 1:N_coeffs
+                push!(gC_symbols, Symbol("xi_", vel_name, label, "_C", i))
+                real_term(filter_params, i) || push!(gS_symbols, Symbol("xi_", vel_name, label, "_S", i))
+            end
+        end
+    end
+
+    return (Tuple(gC_symbols)..., Tuple(gS_symbols)...)
 end
