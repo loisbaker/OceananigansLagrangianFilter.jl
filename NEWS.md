@@ -1,6 +1,6 @@
 # OceananigansLagrangianFilter.jl release notes
 
-## Unreleased
+## v0.4.0
 
 ### Breaking changes
 
@@ -18,6 +18,8 @@
 
 - Grids with `Open` sides can be filtered offline. The velocities on an `Open` side are taken from the data, filtered variables should be relaxed in a band along `Open` sides (see Boundary relaxation), and regridding treats `Open` sides as walls.
 - The first output of the backward pass of the offline filter now has the negated velocities, as the later outputs do.
+- Combined filter outputs are computed by one kernel that loops over the filter terms, instead of a chain of `+` operations whose type grew with the number of terms. Filters with many terms, such as N = 8 Butterworth filters, now compile on the GPU. Float64 outputs are unchanged.
+- Regridding to the mean position starts its Newton solve with fixed-point steps, so it no longer stalls when the mean displacement is large. Fewer points are set to NaN, particularly near walls; values elsewhere are unchanged.
 
 ## v0.3.0
 
