@@ -1,5 +1,11 @@
 # OceananigansLagrangianFilter.jl release notes
 
+## v0.4.1
+
+### Changes and fixes
+
+- Regridding to the mean position sets grid points within folds of the mean-position map (inside the image of a deformed cell that is turned inside out) to NaN, as they are the mean position of more than one particle. `regrid_to_mean_position!(...; nan_in_folds = false)` keeps the previous values. The fold warning gives the number of points set to NaN. Values outside folds are unchanged.
+
 ## v0.4.0
 
 ### Breaking changes
