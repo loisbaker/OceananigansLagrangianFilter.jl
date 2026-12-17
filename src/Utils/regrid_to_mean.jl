@@ -16,7 +16,7 @@
 const FLAT_DIMENSION, PERIODIC_DIMENSION, BOUNDED_DIMENSION = 0, 1, 2
 
 # Status of each regridded point. Any status but REGRID_OK gives NaN.
-const REGRID_OK, REGRID_SOLID_POINT, REGRID_NO_MEAN_POSITION, REGRID_NOT_CONVERGED = 0, 1, 2, 3
+const REGRID_OK, REGRID_SOLID_POINT, REGRID_NO_MEAN_POSITION, REGRID_NOT_CONVERGED, REGRID_FOLDED = 0, 1, 2, 3, 4
 
 # The architecture to regrid and Eulerian filter on: the offline filter's, or the online model grid's
 filter_architecture(config::AbstractOfflineConfig) = config.architecture
@@ -209,10 +209,43 @@ end
             ifelse(flat, ifelse(d == 3, o, z), upper[3] - lower[3]))
 end
 
+# The coordinate of grid point i along one dimension, moved by whole periods to be at or above lo in a periodic one
+@inline function shifted_node(nodes, i, kind, L, lo)
+    @inbounds x = nodes[i+padding(kind)]
+    return ifelse(kind == PERIODIC_DIMENSION, x + L * ceil((lo - x) / L), x)
+end
+
+# Mark the grid points (other than solid ones) as folded if they are inside the tetrahedron at the corner X of a
+# deformed cell, with edges sgn[d] * e[d], and it is turned inside out (det(e) < 0)
+@inline function mark_folded_corner!(status, X, e, sgn, nodes, kinds, Ns, periods, tol)
+    D = det3(e...)
+    D < 0 || return nothing
+    vertices = (X, X .+ sgn[1] .* e[1], X .+ sgn[2] .* e[2], X .+ sgn[3] .* e[3])
+    lo, hi = min.(vertices...), max.(vertices...)
+    for i in 1:Ns[1]
+        x = shifted_node(nodes[1], i, kinds[1], periods[1], lo[1])
+        lo[1] <= x <= hi[1] || continue
+        for j in 1:Ns[2]
+            y = shifted_node(nodes[2], j, kinds[2], periods[2], lo[2])
+            lo[2] <= y <= hi[2] || continue
+            for k in 1:Ns[3]
+                z = shifted_node(nodes[3], k, kinds[3], periods[3], lo[3])
+                lo[3] <= z <= hi[3] || continue
+                r = (x, y, z) .- X
+                λ = sgn .* (det3(r, e[2], e[3]), det3(e[1], r, e[3]), det3(e[1], e[2], r)) ./ D
+                inside = (minimum(λ) >= -tol) & (sum(λ) <= 1 + tol)
+                @inbounds inside & (status[i, j, k] != REGRID_SOLID_POINT) && (status[i, j, k] = REGRID_FOLDED)
+            end
+        end
+    end
+    return nothing
+end
+
 # The smallest Jacobian determinant of the mean-position map at the corners of the deformed cell between label
 # centres i:i+1, j:j+1, k:k+1 (Inf for cells that cross a bounded boundary or have a corner label outside the fluid,
-# as in label_in_fluid). The map folds where this is <= 0.
-@kernel function folded_cells_kernel!(min_det, xi, nodes, wet, bottom, kinds, Ns)
+# as in label_in_fluid). The map folds where this is <= 0. If mark_folds, the grid points inside the tetrahedra at the
+# corners where it is turned inside out are marked as folded (in 3D, the middle of the cell is not covered).
+@kernel function folded_cells_kernel!(min_det, status, xi, nodes, wet, bottom, kinds, Ns, periods, mark_folds, tol)
     i, j, k = @index(Global, NTuple)
     FT = eltype(min_det)
     s = (padding(kinds[1]), padding(kinds[2]), padding(kinds[3])) # the offsets to the upper corner
@@ -229,6 +262,16 @@ end
                         cell_edge(xi, nodes, ic, jc, kc, i0, j0, k0, s, 3)))
     end
     @inbounds min_det[i, j, k] = ifelse(valid & all_fluid, D, FT(Inf))
+
+    if mark_folds & valid & all_fluid & (D <= 0)
+        for a in (0, s[1]), b in (0, s[2]), c in (0, s[3])
+            ic, jc, kc = i0 + a, j0 + b, k0 + c
+            e = (cell_edge(xi, nodes, ic, jc, kc, i0, j0, k0, s, 1), cell_edge(xi, nodes, ic, jc, kc, i0, j0, k0, s, 2),
+                 cell_edge(xi, nodes, ic, jc, kc, i0, j0, k0, s, 3))
+            mark_folded_corner!(status, mean_position(xi, nodes, ic, jc, kc), e, (1 - 2a, 1 - 2b, 1 - 2c), nodes, kinds, Ns,
+                                periods, tol)
+        end
+    end
 end
 
 #####
@@ -360,8 +403,8 @@ end
 
 # Regrid the fields at one output time. `maps` are the three maps (xi_u, xi_v, xi_w) and `fields` the filtered fields,
 # all with halos as saved in the output file. Returns the regridded fields (interior only, the last index numbering the
-# fields), the status of each point, and the number of folded cells.
-function regrid_fields(grid, maps, fields; architecture = CPU(), maxiter = 50, setup = regrid_setup(grid))
+# fields), the status of each point, and the number of folded cells. Points in folds are NaN if nan_in_folds.
+function regrid_fields(grid, maps, fields; architecture = CPU(), maxiter = 50, setup = regrid_setup(grid), nan_in_folds = true)
     FT = eltype(grid)
     Ns = setup.Ns
     nodes = map(n -> on_architecture(architecture, FT.(n)), setup.nodes)
@@ -377,13 +420,15 @@ function regrid_fields(grid, maps, fields; architecture = CPU(), maxiter = 50, s
     regrid_to_mean_kernel!(backend)(regridded, status, padded_fields, xi, nodes, wet, bottom, setup.kinds, Ns, setup.periods,
                                     maxiter, tol; ndrange = Ns)
     min_det = on_architecture(architecture, zeros(FT, Ns))
-    folded_cells_kernel!(backend)(min_det, xi, nodes, wet, bottom, setup.kinds, Ns; ndrange = Ns)
+    folded_cells_kernel!(backend)(min_det, status, xi, nodes, wet, bottom, setup.kinds, Ns, setup.periods, nan_in_folds, tol;
+                                  ndrange = Ns)
+    regridded .= ifelse.(status .== REGRID_FOLDED, FT(NaN), regridded)
     return Array(regridded), Array(status), count(<=(0), min_det)
 end
 
 """
     regrid_to_mean_position!(config::AbstractConfig; extra_vars_to_regrid = (), architecture = filter_architecture(config),
-                             maxiter = 50)
+                             maxiter = 50, nan_in_folds = true)
 
 Regrid the Lagrangian filtered fields to the mean position, and save each as a new variable with the suffix
 `_at_mean` in the output file.
@@ -403,7 +448,8 @@ height). This happens, for example, near a boundary where the particles' mean po
 also `NaN` at grid points in an immersed solid (including those below the bottom height in a partial cell), and where
 Newton's method does not converge. Beyond bounded boundaries, the maps and
 fields are extrapolated linearly, so nothing is assumed about the flow at the boundary. A warning is given if the map
-folds (so that some grid points are the mean position of more than one label).
+folds, so that some grid points are the mean position of more than one label: by default these points, inside the image
+of a deformed cell that is turned inside out, are `NaN` too.
 
 Arguments
 =========
@@ -412,16 +458,18 @@ Arguments
 - `architecture`: The architecture to regrid on. Default: the offline filter's `architecture`, or the architecture of
   the online model's grid.
 - `maxiter`: The maximum number of Newton iterations. Default: `50`.
+- `nan_in_folds`: Whether points in folds are `NaN`. If `false`, they are the value of one of the labels with its mean
+  position there. Default: `true`.
 """
 function regrid_to_mean_position!(config::AbstractConfig; extra_vars_to_regrid::Tuple{Vararg{String}} = (),
-                                  architecture = filter_architecture(config), maxiter::Int = 50)
+                                  architecture = filter_architecture(config), maxiter::Int = 50, nan_in_folds::Bool = true)
     config.lagrangian || error("Regridding to mean position is not meaningful for Eulerian filtering")
     var_names_to_filter = config.compute_mean_velocities ? (config.var_names_to_filter..., config.velocity_names...) :
                                                            config.var_names_to_filter
     var_names_to_regrid = Tuple(unique((Tuple(var * config.label * "_Lagrangian_filtered" for var in var_names_to_filter)...,
                                         extra_vars_to_regrid...)))
     output_filename = config.output_filename
-    counts = zeros(Int, 3)
+    counts = zeros(Int, 4)
     folded_cells = 0
     folded_times = 0
 
@@ -455,8 +503,8 @@ function regrid_to_mean_position!(config::AbstractConfig; extra_vars_to_regrid::
                 vel in config.velocity_names ? file["timeseries/xi_$vel$(config.label)/$iter"] : nothing
             end
             fields = Tuple(file["timeseries/$var/$iter"] for var in var_names_to_regrid)
-            out, status, n_folded = regrid_fields(grid, maps, fields; architecture, maxiter, setup)
-            for s in 1:3
+            out, status, n_folded = regrid_fields(grid, maps, fields; architecture, maxiter, setup, nan_in_folds)
+            for s in 1:4
                 counts[s] += count(==(s), status)
             end
             folded_cells += n_folded
@@ -477,7 +525,7 @@ function regrid_to_mean_position!(config::AbstractConfig; extra_vars_to_regrid::
     counts[REGRID_NO_MEAN_POSITION] > 0 &&
         @info "Regridding to mean position: $(counts[REGRID_NO_MEAN_POSITION]) points are not the mean position of any particle in the fluid (set to NaN)"
     folded_cells > 0 &&
-        @warn "Regridding to mean position: the map folds in $folded_cells cells over $folded_times output times, so some points are the mean position of more than one label there"
+        @warn "Regridding to mean position: the map folds in $folded_cells cells over $folded_times output times, so some points are the mean position of more than one label there ($(counts[REGRID_FOLDED]) set to NaN)"
     @info "Wrote regridded data to new variables with _at_mean suffix in file $output_filename"
     return nothing
 end

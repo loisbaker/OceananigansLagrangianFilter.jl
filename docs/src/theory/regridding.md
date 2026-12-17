@@ -19,7 +19,7 @@ Beyond a bounded boundary, the maps and fields are extrapolated linearly into on
 
 ## When the result is valid
 
-**The maps must be resolved by the grid.** Linear interpolation of ``\vb*{\xi}`` assumes it varies smoothly from cell to cell. Where neighbouring particles' mean positions cross over, a deformed cell is turned inside out and the mesh *folds*: some grid points are then the mean position of more than one particle, and the regridded value there is not unique. This is detected (the Jacobian determinant of the map changes sign) and reported as a warning. Folds typically come from strong shear that is resolved by only a few cells, for example next to a boundary.
+**The maps must be resolved by the grid.** Linear interpolation of ``\vb*{\xi}`` assumes it varies smoothly from cell to cell. Where neighbouring particles' mean positions cross over, a deformed cell is turned inside out and the mesh *folds*: some grid points are then the mean position of more than one particle, and the regridded value there is not unique. This is detected (the Jacobian determinant of the map changes sign) and reported as a warning, and these grid points are `NaN`: those inside the image of a deformed cell that is turned inside out. With `nan_in_folds = false` they are instead the value of one of the particles, whichever the iteration finds. Folds typically come from strong shear that is resolved by only a few cells, for example next to a boundary.
 
 **Away from the ends of the filter window.** Near the start and end of the data, the filter only sees one side in time, so the maps there do not represent the mean position of the full trajectory, and the regridded fields are not the Lagrangian mean.
 

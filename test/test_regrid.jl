@@ -1,4 +1,4 @@
-using OceananigansLagrangianFilter.Utils: regrid_fields, REGRID_OK, REGRID_SOLID_POINT, REGRID_NO_MEAN_POSITION
+using OceananigansLagrangianFilter.Utils: regrid_fields, REGRID_OK, REGRID_SOLID_POINT, REGRID_NO_MEAN_POSITION, REGRID_FOLDED
 
 # A field at cell centres, with halos, as saved in the output file; f takes the coordinates of the non-Flat dimensions
 # (longitude and latitude in degrees on a LatitudeLongitudeGrid). Built directly from the coordinates, rather than with
@@ -123,6 +123,37 @@ end
         maps = (centre_data(grid, (x, z) -> a / 2pi * sin(2pi * x)), nothing, centre_data(grid, (x, z) -> 0))
         _, _, folded = regrid_fields(grid, maps, (centre_data(grid, (x, z) -> x),))
         @test folded > 0
+    end
+
+    # A fold along one dimension, X(x) = x + a / 2pi sin(2pi (x - x0)) with a > 1, in 2D (across the periodic boundary)
+    # and in 3D. Between cell centres X is linear, so the points in the fold are those inside more than one segment
+    # [X_i, X_i+1]. These are NaN, and with nan_in_folds = false every value is as before.
+    @testset "points in a fold are NaN" begin
+        a, N = 1.6, 40
+        for (topology, size, d, x0) in (((Periodic, Flat, Bounded), (N, 6), 1, 0.5), ((Bounded, Periodic, Bounded), (4, N, 4), 2, 0.0))
+            grid = RectilinearGrid(CPU(); size, x = (0, 1), y = (0, 1), z = (0, 1), topology)
+            X(x) = x + a / 2pi * sin(2pi * (x - x0))
+            maps = ntuple(e -> e == d ? centre_data(grid, (c...) -> X(c[d]) - c[d]) : nothing, 3)
+            fstar = (centre_data(grid, (c...) -> cospi(2c[d])),)
+            regridded, status, _ = regrid_fields(grid, maps, fstar)
+            old, old_status, _ = regrid_fields(grid, maps, fstar; nan_in_folds = false)
+
+            xc = (xnodes, ynodes)[d](grid, Center())
+            Xc = [X.(xc); X(xc[1]) + 1]
+            in_fold = [count(i -> any(m -> min(Xc[i], Xc[i+1]) <= y + m <= max(Xc[i], Xc[i+1]), -1:1), 1:N) > 1 for y in xc]
+            @test count(in_fold) > 0
+            @test all((selectdim(status, d, i) .== REGRID_FOLDED) == fill(in_fold[i], Base.size(selectdim(status, d, i))) for i in 1:N)
+            @test isequal(isnan.(regridded[:, :, :, 1]), status .!= REGRID_OK)
+            @test old_status == ifelse.(status .== REGRID_FOLDED, REGRID_OK, status)
+            @test isequal(old[status .!= REGRID_FOLDED], regridded[status .!= REGRID_FOLDED])
+            @test !any(isnan, old[status .== REGRID_FOLDED])
+
+            if CUDA.functional()
+                gpu_regridded, gpu_status, _ = regrid_fields(grid, maps, fstar; architecture = GPU())
+                @test gpu_status == status
+                @test gpu_regridded[status .== REGRID_OK] ≈ regridded[status .== REGRID_OK]
+            end
+        end
     end
 
     # A uniform shift in longitude, latitude and depth. The maps are distances in metres, converted to degrees at each
