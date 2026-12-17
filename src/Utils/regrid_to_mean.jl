@@ -215,12 +215,12 @@ end
     return ifelse(kind == PERIODIC_DIMENSION, x + L * ceil((lo - x) / L), x)
 end
 
-# Mark the grid points (other than solid ones) as folded if they are inside the tetrahedron at the corner X of a
-# deformed cell, with edges sgn[d] * e[d], and it is turned inside out (det(e) < 0)
-@inline function mark_folded_corner!(status, X, e, sgn, nodes, kinds, Ns, periods, tol)
+# Mark the grid points (other than solid ones) as folded if they are inside the deformed tetrahedron with corner X and
+# edges e, and it is turned inside out: its orientation differs from sgn, that of the undeformed tetrahedron
+@inline function mark_folded_tetrahedron!(status, X, e, sgn, nodes, kinds, Ns, periods, tol)
     D = det3(e...)
-    D < 0 || return nothing
-    vertices = (X, X .+ sgn[1] .* e[1], X .+ sgn[2] .* e[2], X .+ sgn[3] .* e[3])
+    sgn * D < 0 || return nothing
+    vertices = (X, X .+ e[1], X .+ e[2], X .+ e[3])
     lo, hi = min.(vertices...), max.(vertices...)
     for i in 1:Ns[1]
         x = shifted_node(nodes[1], i, kinds[1], periods[1], lo[1])
@@ -232,7 +232,7 @@ end
                 z = shifted_node(nodes[3], k, kinds[3], periods[3], lo[3])
                 lo[3] <= z <= hi[3] || continue
                 r = (x, y, z) .- X
-                λ = sgn .* (det3(r, e[2], e[3]), det3(e[1], r, e[3]), det3(e[1], e[2], r)) ./ D
+                λ = (det3(r, e[2], e[3]), det3(e[1], r, e[3]), det3(e[1], e[2], r)) ./ D
                 inside = (minimum(λ) >= -tol) & (sum(λ) <= 1 + tol)
                 @inbounds inside & (status[i, j, k] != REGRID_SOLID_POINT) && (status[i, j, k] = REGRID_FOLDED)
             end
@@ -243,8 +243,8 @@ end
 
 # The smallest Jacobian determinant of the mean-position map at the corners of the deformed cell between label
 # centres i:i+1, j:j+1, k:k+1 (Inf for cells that cross a bounded boundary or have a corner label outside the fluid,
-# as in label_in_fluid). The map folds where this is <= 0. If mark_folds, the grid points inside the tetrahedra at the
-# corners where it is turned inside out are marked as folded (in 3D, the middle of the cell is not covered).
+# as in label_in_fluid). The map folds where this is <= 0. If mark_folds, the grid points inside the tetrahedra of the
+# cell that are turned inside out are marked as folded: one at each corner and, in 3D, the two in the middle.
 @kernel function folded_cells_kernel!(min_det, status, xi, nodes, wet, bottom, kinds, Ns, periods, mark_folds, tol)
     i, j, k = @index(Global, NTuple)
     FT = eltype(min_det)
@@ -266,10 +266,19 @@ end
     if mark_folds & valid & all_fluid & (D <= 0)
         for a in (0, s[1]), b in (0, s[2]), c in (0, s[3])
             ic, jc, kc = i0 + a, j0 + b, k0 + c
-            e = (cell_edge(xi, nodes, ic, jc, kc, i0, j0, k0, s, 1), cell_edge(xi, nodes, ic, jc, kc, i0, j0, k0, s, 2),
-                 cell_edge(xi, nodes, ic, jc, kc, i0, j0, k0, s, 3))
-            mark_folded_corner!(status, mean_position(xi, nodes, ic, jc, kc), e, (1 - 2a, 1 - 2b, 1 - 2c), nodes, kinds, Ns,
-                                periods, tol)
+            sgn = (1 - 2a, 1 - 2b, 1 - 2c) # the edges from this corner point back along a label at an upper corner
+            e = (sgn[1] .* cell_edge(xi, nodes, ic, jc, kc, i0, j0, k0, s, 1), sgn[2] .* cell_edge(xi, nodes, ic, jc, kc, i0, j0, k0, s, 2),
+                 sgn[3] .* cell_edge(xi, nodes, ic, jc, kc, i0, j0, k0, s, 3))
+            mark_folded_tetrahedron!(status, mean_position(xi, nodes, ic, jc, kc), e, prod(sgn), nodes, kinds, Ns, periods, tol)
+        end
+        if s == (1, 1, 1)
+            for (o, sgn) in (((1, 0, 0), 1), ((0, 0, 0), -1)) # corners (o, o + 110, o + 101, o + 011) mod 2
+                X = mean_position(xi, nodes, i0 + o[1], j0 + o[2], k0 + o[3])
+                e = (mean_position(xi, nodes, i0 + 1 - o[1], j0 + 1, k0 + o[3]) .- X,
+                     mean_position(xi, nodes, i0 + 1 - o[1], j0 + o[2], k0 + 1) .- X,
+                     mean_position(xi, nodes, i0 + o[1], j0 + 1, k0 + 1) .- X)
+                mark_folded_tetrahedron!(status, X, e, sgn, nodes, kinds, Ns, periods, tol)
+            end
         end
     end
 end
