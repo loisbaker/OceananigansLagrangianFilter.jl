@@ -145,13 +145,13 @@ end
             @test all((selectdim(status, d, i) .== REGRID_FOLDED) == fill(in_fold[i], Base.size(selectdim(status, d, i))) for i in 1:N)
             @test isequal(isnan.(regridded[:, :, :, 1]), status .!= REGRID_OK)
             @test old_status == ifelse.(status .== REGRID_FOLDED, REGRID_OK, status)
-            @test isequal(old[status .!= REGRID_FOLDED], regridded[status .!= REGRID_FOLDED])
-            @test !any(isnan, old[status .== REGRID_FOLDED])
+            @test isequal(old[:, :, :, 1][status .!= REGRID_FOLDED], regridded[:, :, :, 1][status .!= REGRID_FOLDED])
+            @test !any(isnan, old[:, :, :, 1][status .== REGRID_FOLDED])
 
             if CUDA.functional()
                 gpu_regridded, gpu_status, _ = regrid_fields(grid, maps, fstar; architecture = GPU())
                 @test gpu_status == status
-                @test gpu_regridded[status .== REGRID_OK] ≈ regridded[status .== REGRID_OK]
+                @test gpu_regridded[:, :, :, 1][status .== REGRID_OK] ≈ regridded[:, :, :, 1][status .== REGRID_OK]
             end
         end
     end
